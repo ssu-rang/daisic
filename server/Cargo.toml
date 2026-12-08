@@ -10,4 +10,5 @@ tokio = { version = "1", features = ["rt-multi-thread","net","macros","process",
 tower-http = { version = "0.6", features = ["fs","set-header"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 

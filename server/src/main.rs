@@ -1,3 +1,4 @@
+mod chatgpt;
 mod render;
 use axum::{
     Router,
@@ -39,7 +40,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let host = std::env::var("HOST").unwrap_or_else(|_| "127.0.0.1".into());
     let listener = tokio::net::TcpListener::bind(format!("{host}:{port}")).await?;
-    let loopback = listener.local_addr()?.ip().is_loopback();
+    let address = listener.local_addr()?;
+    let loopback = address.ip().is_loopback();
     let binary = match std::env::var_os("DAISIC_RUSTEL") {
         None => None,
         Some(path) => {
@@ -63,7 +65,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_state(render::Engine {
             binary,
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
-        })
+        });
+    let app = if address.ip() == std::net::Ipv4Addr::LOCALHOST {
+        app.merge(chatgpt::routes(address.port())?)
+    } else {
+        app
+    };
+    let app = app
         .fallback_service(ServeDir::new("dist"))
         .layer(SetResponseHeaderLayer::overriding(
             HeaderName::from_static("referrer-policy"),
