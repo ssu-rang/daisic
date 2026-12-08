@@ -59,7 +59,8 @@ try {
   }
   const originalMix = await checkWave("Mix WAV");
   const originalLead = await checkWave("Lead WAV");
-  if (process.env.DAISIC_RUSTEL) await checkWave("Rustel WAV · render on host");
+  if (process.env.DAISIC_RUSTEL)
+    await checkWave("Rustel WAV · render on host");
   await button("Close").click();
   await button("Song").click();
   await button("Add track").click();
@@ -83,6 +84,9 @@ try {
     calls++;
     await responseGate;
     song.bpm = calls === 1 ? 105 : 113;
+    // A test response in the agent's tool protocol: one round, then finish.
+    const body = route.request().postDataJSON();
+    assert.ok(body.tools.some((t: any) => t.function.name === "write_parts"));
     return route.fulfill({
       json: {
         choices: [
@@ -90,9 +94,22 @@ try {
             message: {
               tool_calls: [
                 {
+                  id: "call_form",
+                  type: "function",
                   function: {
-                    name: "replace_song",
-                    arguments: JSON.stringify(song),
+                    name: "set_form",
+                    arguments: JSON.stringify({
+                      name: song.name,
+                      bpm: song.bpm,
+                    }),
+                  },
+                },
+                {
+                  id: "call_finish",
+                  type: "function",
+                  function: {
+                    name: "finish",
+                    arguments: JSON.stringify({ summary: "Tempo " + song.bpm }),
                   },
                 },
               ],
@@ -117,7 +134,11 @@ try {
       .getByRole("textbox", { name: "Describe your music" })
       .fill(prompt);
     await button("Create song").click();
-    await page.getByText(prompt + " — 319 tokens", { exact: true }).waitFor();
+    await page
+      .getByText(
+        new RegExp("^" + prompt + " — Tempo \\d+ — 319 tokens · 1 round"),
+      )
+      .waitFor();
   }
   // A result computed from the old score must never overwrite another tab.
   let release!: () => void;
@@ -466,7 +487,7 @@ try {
           assert.equal(body.model, "test-plan-model");
           assert.equal(body.stream, true);
           assert.equal(body.store, false);
-          assert.equal(body.tools[0].tools[0].name, "replace_song");
+          assert.equal(body.tools[0].tools[0].name, "set_form");
           assert.ok(!("max_output_tokens" in body));
           const response = JSON.stringify({
             type: "response.completed",
@@ -474,8 +495,15 @@ try {
               output: [
                 {
                   type: "function_call",
-                  name: "replace_song",
-                  arguments: JSON.stringify(song),
+                  call_id: "plan_form",
+                  name: "set_form",
+                  arguments: JSON.stringify({ bpm: 98 }),
+                },
+                {
+                  type: "function_call",
+                  call_id: "plan_finish",
+                  name: "finish",
+                  arguments: JSON.stringify({ summary: "Plan tempo" }),
                 },
               ],
               usage: { total_tokens: 123 },
@@ -517,7 +545,7 @@ try {
     .fill("Use my plan");
   await planButton("Create song").click();
   await chatGPTPage
-    .getByText("Use my plan — 123 tokens", { exact: true })
+    .getByText(/^Use my plan — Plan tempo — 123 tokens · 1 round/)
     .waitFor();
   await planButton("Settings").click();
   await planButton("Disconnect ChatGPT").click();
@@ -707,6 +735,154 @@ try {
     await probe.unroute("https://openrouter.ai/api/v1/key");
   }
   await probe.close();
+  // Synthesized instruments, effects and the analysis view in a real browser.
+  const kit = await browser.newPage();
+  const band: typeof fixture = {
+    name: "Engine",
+    bpm: 110,
+    bars: 2,
+    key: "A minor",
+    sections: [{ name: "Loop", start: 0, bars: 2, chords: "Am | F" }],
+    tracks: (
+      [
+        ["piano", [57, 60, 64]],
+        ["epiano", [69]],
+        ["pad", [45, 52]],
+        ["guitar", [52, 57]],
+        ["synth-bass", [33]],
+        ["bell", [81]],
+        ["drums", [36, 38, 42]],
+        ["drum-machine", [36, 39, 46]],
+      ] as const
+    ).map(([instrument, pitches], i) => ({
+      name: instrument,
+      instrument,
+      gain: 0.3,
+      reverb: i % 2 ? 0.4 : 0,
+      delay: i % 3 ? 0 : 0.3,
+      ...(i === 0
+        ? {
+            eq: { low: 2, mid: -1.5, high: 3, lowCut: 80 },
+            compressor: { threshold: -18, ratio: 3.5, makeup: 2 },
+            automation: [
+              {
+                target: "cutoff" as const,
+                points: [
+                  { tick: 0, value: 600, curve: "exponential" as const },
+                  { tick: 192, value: 6000 },
+                ],
+              },
+            ],
+          }
+        : {}),
+      notes: pitches.flatMap((pitch, k) => [
+        { pitch, start: k * 24, length: 24, velocity: 100 },
+        { pitch, start: 96 + k * 12, length: 12, velocity: 70 },
+      ]),
+    })),
+  };
+  await kit.addInitScript((band) => {
+    localStorage.setItem(
+      "daisic.web.projects.v1",
+      JSON.stringify([{ id: "band", version: 2, song: band, history: [] }]),
+    );
+  }, band);
+  const kitErrors: string[] = [];
+  kit.on("pageerror", (e) => kitErrors.push(e.message));
+  await kit.goto(base);
+  await kit.getByRole("button", { name: "Measure mix" }).click();
+  await kit.getByText(/^Rendered mix peaks at -?\d/).waitFor();
+  const peak = Number(
+    /peaks at (-?[\d.]+) dBFS/.exec(
+      (await kit.getByText(/^Rendered mix peaks at/).textContent()) ?? "",
+    )![1],
+  );
+  assert.ok(peak > -40 && peak <= 0, "peak " + peak);
+  await kit.getByRole("button", { name: "Export", exact: true }).click();
+  const [mix] = await Promise.all([
+    kit.waitForEvent("download"),
+    kit.getByRole("button", { name: "Mix WAV", exact: true }).click(),
+  ]);
+  const mixBytes = await readFile(await mix.path());
+  // Two bars at 110 BPM plus the reverb and delay tail, 16-bit stereo.
+  assert.ok(mixBytes.length > 44 + ((2 * 240) / 110 + 2) * 44100 * 4);
+  assert.ok(mixBytes.subarray(44).some((n) => n !== 0));
+  if (process.env.DAISIC_RUSTEL) {
+    const [nativeMix] = await Promise.all([
+      kit.waitForEvent("download"),
+      kit
+        .getByRole("button", { name: "Rustel WAV · render on host", exact: true })
+        .click(),
+    ]);
+    const nativeBytes = await readFile(await nativeMix.path());
+    assert.equal(nativeBytes.toString("ascii", 0, 4), "RIFF");
+    assert.ok(nativeBytes.subarray(44).some((n) => n !== 0));
+    // Verify drum-only 3/4 meter native render produces real audio (not silence).
+    const drumRes = await fetch(base + "/api/render", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Waltz drums",
+        bpm: 112,
+        bars: 2,
+        meter: "3/4",
+        tracks: [
+          {
+            name: "Drums",
+            instrument: "drums",
+            gain: 0.7,
+            reverb: 0.2,
+            eq: { low: 3, high: 2 },
+            notes: [
+              { pitch: 36, start: 0, length: 12, velocity: 115 },
+              { pitch: 38, start: 24, length: 12, velocity: 100 },
+              { pitch: 42, start: 48, length: 12, velocity: 90 },
+              { pitch: 36, start: 72, length: 12, velocity: 115 },
+            ],
+          },
+        ],
+      }),
+    });
+    assert.equal(drumRes.status, 200);
+    const drumWav = Buffer.from(await drumRes.arrayBuffer());
+    assert.equal(drumWav.toString("ascii", 0, 4), "RIFF");
+    assert.ok(drumWav.subarray(44).some((n) => n !== 0));
+  }
+  await kit.getByRole("button", { name: "Close", exact: true }).click();
+  await kit.getByRole("button", { name: "▶ Play" }).click();
+  await kit
+    .getByTitle("Elapsed time")
+    .filter({ hasText: /^0:01\.\d$/ })
+    .waitFor();
+  await kit.getByRole("button", { name: "■ Stop" }).click();
+  await kit.getByRole("button", { name: "Song", exact: true }).click();
+  // Exercise EQ drawer, Comp drawer, Automation lane and Meter selector.
+  await kit.getByRole("button", { name: /^EQ/ }).click();
+  await kit.getByLabel("piano EQ low").waitFor();
+  await kit.getByRole("button", { name: /^Comp/ }).click();
+  await kit.getByLabel("piano compressor threshold").waitFor();
+  await kit.getByLabel("Lane").selectOption("cutoff");
+  assert.equal(await kit.locator(".auto-point").count(), 2);
+  await kit.locator(".auto-svg").scrollIntoViewIfNeeded();
+  const svgBox = await kit.locator(".auto-svg").boundingBox();
+  assert.ok(svgBox);
+  await kit.mouse.click(svgBox.x + svgBox.width * 0.5, svgBox.y + svgBox.height * 0.4);
+  await kit.waitForFunction(() => document.querySelectorAll(".auto-point").length === 3);
+  await kit.getByLabel("Meter").selectOption("3/4");
+  assert.match(
+    await kit.evaluate(() => localStorage.getItem("daisic.web.projects.v1") ?? ""),
+    /"meter":"3\/4"/,
+  );
+  assert.ok(
+    await kit.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+  );
+  await kit.getByRole("button", { name: "Edit drums notes" }).click();
+  await kit.locator(".keys span", { hasText: /^snare$/ }).waitFor();
+  assert.deepEqual(kitErrors, []);
+  await kit.close();
+  console.log(
+    "Browser rendered, played and measured piano, epiano, pad, guitar, synth bass, bell and both drum kits with reverb and delay.",
+  );
   console.log(
     "Verified partial library recovery, 95-second generation wait, provider error details, 375px layout, live theme changes, chord selection and continuous slider audio.",
   );

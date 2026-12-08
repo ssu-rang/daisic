@@ -1,13 +1,25 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import type { PlaybackClock, Run } from "./arrangement.tsx";
 import type { Provider, ProviderConfig } from "./agent.ts";
 import type { Song, Track } from "./model.ts";
 import { Arrangement, Position } from "./arrangement.tsx";
 import { PianoRoll } from "./pianoroll.tsx";
 import { createRoot } from "react-dom/client";
-import { BAR, migrate, score, starter, validate } from "./model.ts";
-import { liveMixer, render, wav } from "./audio.ts";
+import {
+  MAX_BARS,
+  MAX_TRACKS,
+  commonMeters,
+  meterOf,
+  migrate,
+  parseMeter,
+  score,
+  songDuration,
+  starter,
+  validate,
+} from "./model.ts";
+import { liveMixer, measure, render, wav } from "./audio.ts";
 import { compose, models, providers } from "./agent.ts";
+import { analyze } from "./analysis.ts";
 import type { ChatGPTSession } from "./chatgpt.ts";
 import {
   callbackPath,
@@ -108,6 +120,26 @@ function parse(
   unreadable.current = skipped;
   return valid;
 }
+function trimTrackToEnd(t: Track, end: number): Track {
+  const auto = t.automation
+    ?.map((l) => ({
+      ...l,
+      points: l.points.filter((p) => p.tick <= end),
+    }))
+    .filter((l) => l.points.length > 0);
+  const copy: Track = {
+    ...t,
+    notes: t.notes
+      .filter((n) => n.start < end)
+      .map((n) => ({
+        ...n,
+        length: Math.min(n.length, end - n.start),
+      })),
+  };
+  if (auto?.length) copy.automation = auto;
+  else delete copy.automation;
+  return copy;
+}
 const Icon = ({ d }: { d: string }) => (
   <svg viewBox="0 0 24 24" aria-hidden="true">
     <path d={d} />
@@ -186,7 +218,7 @@ function Studio() {
         endpoint: "",
         key: "",
         model: "",
-        limit: 2048,
+        limit: 8000,
       };
       try {
         const prefs = JSON.parse(
@@ -237,6 +269,12 @@ function Studio() {
       .catch(() => {});
     return () => controller.abort();
   }, []);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [outcome, setOutcome] = useState<{
+    summary: string;
+    steps: string[];
+    knowledge: string[];
+  } | null>(null);
   const [busy, work] = useState(false),
     [playing, playState] = useState(false),
     [past, setPast] = useState<Project[]>([]),
@@ -330,11 +368,13 @@ function Studio() {
     }
     const now = Date.now(),
       last = merged.current;
-    if (!(
-      merge &&
-      last?.key === merge &&
-      (merge !== "nudge" || now - last.at < 1500)
-    ))
+    if (
+      !(
+        merge &&
+        last?.key === merge &&
+        (merge !== "nudge" || now - last.at < 1500)
+      )
+    )
       setPast((p) => [...p.slice(-99), before]);
     merged.current = merge ? { key: merge, at: now } : null;
     setFuture([]);
@@ -386,16 +426,21 @@ function Studio() {
       await ctx.resume();
       if (version.current !== token) return;
       let previous = saved().song;
-      let length = (previous.bars * 240) / previous.bpm;
+      let length = songDuration(previous);
       let origin = ctx.currentTime - at * length;
       let scheduled = ctx.currentTime;
       const mixer = liveMixer(ctx);
       function fill() {
         const current = saved().song;
         const now = ctx.currentTime;
-        if (previous.bpm !== current.bpm || previous.bars !== current.bars) {
-          const beat = (((now - origin) % length) * previous.bpm) / 60;
-          length = (current.bars * 240) / current.bpm;
+        if (
+          previous.bpm !== current.bpm ||
+          previous.bars !== current.bars ||
+          previous.meter !== current.meter
+        ) {
+          const elapsed = (((now - origin) % length) + length) % length;
+          const beat = (elapsed * previous.bpm) / 60;
+          length = songDuration(current);
           origin = now - (((beat * 60) / current.bpm) % length);
         }
         previous = current;
@@ -580,13 +625,27 @@ function Studio() {
   }
   async function create() {
     let exportSong: Song | undefined;
+    setSteps([]);
+    setOutcome(null);
+    const started = Date.now();
     await task(async (signal) => {
+      // Guides load with the first request so opening the studio stays light.
+      const { knowledge } = await import("./knowledge-bundle.ts");
       const result = await compose(
         config,
         song,
         prompt.trim(),
         signal,
         chatGPT,
+        {
+          knowledge,
+          history: doc.history,
+          onProgress: (step) => {
+            status(step + "…");
+            setSteps((all) => [...all, step]);
+          },
+          measure: async (s) => measure(await render(s)),
+        },
       );
       signal.throwIfAborted();
       const base = saved();
@@ -597,15 +656,26 @@ function Studio() {
       const receipt = [
         result.usage != null ? result.usage + " tokens" : "usage unavailable",
         result.cost != null ? "USD " + result.cost : null,
+        result.turns + (result.turns === 1 ? " round" : " rounds"),
+        Math.round((Date.now() - started) / 1000) + " s",
       ]
         .filter(Boolean)
         .join(" · ");
+      setOutcome({
+        summary: result.summary,
+        steps: result.steps,
+        knowledge: result.knowledge,
+      });
+      if (!result.changed) {
+        status("No changes · " + receipt);
+        return;
+      }
       change({
         ...base,
         song: result.song,
         history: [
           ...base.history,
-          (prompt + " — " + receipt).slice(0, 2000),
+          (prompt + " — " + result.summary + " — " + receipt).slice(0, 2000),
         ].slice(-50),
       });
       ask("");
@@ -634,6 +704,11 @@ function Studio() {
     </button>
   );
   const [exporting, setExporting] = useState(false);
+  const report = useMemo(() => analyze(song), [song]);
+  const [level, setLevel] = useState<{
+    song: Song;
+    text: string;
+  } | null>(null);
   async function exportAudio(action: () => Promise<void>) {
     setExporting(true);
     status("Rendering WAV…");
@@ -649,6 +724,10 @@ function Studio() {
     download(wav(b), (track?.name || song.name) + ".wav");
     status("WAV exported");
   };
+  const meter = meterOf(song);
+  const meterChoices = (commonMeters as readonly string[]).includes(meter.label)
+    ? (commonMeters as readonly string[])
+    : [meter.label, ...commonMeters];
   const json = JSON.stringify(song, null, 2),
     dirty = draft !== null && draft.text !== draft.base && draft.text !== json,
     // The song changed in another tab, by undo or by the AI after editing began.
@@ -739,6 +818,23 @@ function Studio() {
                 placeholder="Something quiet for reading on a rainy afternoon…"
               />
             </label>
+            {!prompt && !busy && (
+              <div className="row examples">
+                {[
+                  "Music for a rainy dawn",
+                  "132 BPM, F# minor UK garage with a syncopated bass and drums",
+                  "Make the chorus bigger and add a counter-melody",
+                ].map((example) => (
+                  <button
+                    key={example}
+                    className="sm"
+                    onClick={() => ask(example)}
+                  >
+                    {example}
+                  </button>
+                ))}
+              </div>
+            )}
             <div className="row">
               <button
                 className="primary"
@@ -750,6 +846,69 @@ function Studio() {
               {busy && btn("Cancel", () => active.current?.abort())}
               {btn("Connect provider", () => open("Settings"), busy)}
             </div>
+            {(busy ? steps.length > 0 : outcome) && (
+              <div className="process" aria-live="polite">
+                {!busy && outcome && <p>{outcome.summary}</p>}
+                <ol>
+                  {(busy ? steps : outcome!.steps).map((step, i) => (
+                    <li key={i}>{step}</li>
+                  ))}
+                </ol>
+                {!busy && outcome && outcome.knowledge.length > 0 && (
+                  <small>Guides used: {outcome.knowledge.join(", ")}</small>
+                )}
+              </div>
+            )}
+            <h2 className="activity">Arrangement check</h2>
+            <p>
+              Measured from the notes: {report.key.declared ?? "no key set"}
+              {report.key.detected && ` · notes suggest ${report.key.detected}`}
+              {report.key.fit !== undefined &&
+                ` · ${Math.round(report.key.fit * 100)}% in key`}
+              {" · "}
+              {report.sections
+                .map((s) => `${s.name} ${Math.round(s.energy * 100)}`)
+                .join(" › ")}{" "}
+              energy
+            </p>
+            <div className="log">
+              {report.issues.map((issue, i) => (
+                <p key={i} className={issue.level === "warn" ? "warn" : ""}>
+                  {issue.message}
+                </p>
+              ))}
+            </div>
+            {!report.issues.length && <p>No findings.</p>}
+            <div className="row">
+              {btn(
+                "Measure mix",
+                async () => {
+                  status("Rendering to measure the mix…");
+                  const m = measure(await render(song));
+                  setLevel({
+                    song,
+                    text: `Rendered mix peaks at ${m.peakDb} dBFS, RMS ${m.rmsDb} dBFS${m.clipped ? `, ${m.clipped} clipped samples` : ""}.`,
+                  });
+                  status("Mix measured");
+                },
+                busy,
+              )}
+              {report.issues.some((i) => i.level === "warn") &&
+                btn(
+                  "Ask AI to fix",
+                  () =>
+                    ask(
+                      "Fix these findings where they are unintended, keep everything else: " +
+                        report.issues
+                          .filter((i) => i.level === "warn")
+                          .map((i) => i.message)
+                          .join(" ")
+                          .slice(0, 1500),
+                    ),
+                  busy,
+                )}
+            </div>
+            {level?.song === song && <p>{level.text}</p>}
             <h2 className="activity">Recent changes</h2>
             {!doc.history.length && (
               <p>Changes your AI makes to the song show up here.</p>
@@ -772,12 +931,13 @@ function Studio() {
                   ? "Changed elsewhere"
                   : dirty
                     ? "Unapplied edits"
-                    : song.tracks.length + " tracks · " + song.bars + " bars"}
+                    : `${song.tracks.length} tracks · ${song.bars} bars · ${meter.label}`}
               </small>
             </div>
             <p>
               Edit the arrangement data in place, then apply it. The Strudel
-              score is generated from the applied data.
+              score is generated from the applied data with Daisic's
+              instruments, drum kits, meter, effects and automation curves.
             </p>
             <div className="code">
               <div>
@@ -848,8 +1008,8 @@ function Studio() {
             <div className="title">
               <h1>{song.name}</h1>
               <small>
-                {song.tracks.length} tracks ·{" "}
-                {((song.bars * 240) / song.bpm).toFixed(1)} s loop
+                {song.tracks.length} tracks · {meter.label} ·{" "}
+                {songDuration(song).toFixed(1)} s loop
               </small>
             </div>
             <div className="toolbar">
@@ -900,36 +1060,66 @@ function Studio() {
                   value={song.bars}
                   onChange={(e) => {
                     const bars = Number(e.target.value),
-                      end = bars * BAR;
-                    // Shortening the song trims notes that would run past the end.
+                      end = bars * meter.barTicks;
+                    // Shortening the song trims notes and automation past the end.
+                    const { sections: oldSections, ...rest } = song;
+                    const nextSections = oldSections
+                      ?.filter((s) => s.start < bars)
+                      .map((s) => ({
+                        ...s,
+                        bars: Math.min(s.bars, bars - s.start),
+                      }));
                     run(() =>
                       edit({
-                        ...song,
+                        ...rest,
                         bars,
-                        tracks: song.tracks.map((t) => ({
-                          ...t,
-                          notes: t.notes
-                            .filter((n) => n.start < end)
-                            .map((n) => ({
-                              ...n,
-                              length: Math.min(n.length, end - n.start),
-                            })),
-                        })),
+                        ...(nextSections?.length
+                          ? { sections: nextSections }
+                          : {}),
+                        tracks: song.tracks.map((t) => trimTrackToEnd(t, end)),
                       }),
                     );
                   }}
                 >
-                  {Array.from({ length: 16 }, (_, i) => (
+                  {Array.from({ length: MAX_BARS }, (_, i) => (
                     <option key={i} value={i + 1}>
                       {i + 1} {i ? "bars" : "bar"}
                     </option>
                   ))}
                 </select>
               </label>
-              <div className="meter">
-                <b>Meter</b>
-                <span>4/4</span>
-              </div>
+              <label>
+                Meter
+                <select
+                  aria-label="Meter"
+                  disabled={busy}
+                  value={meter.label}
+                  onChange={(e) => {
+                    const nextMeter = parseMeter(e.target.value);
+                    if (!nextMeter) return;
+                    const end = song.bars * nextMeter.barTicks;
+                    run(() =>
+                      edit({
+                        ...song,
+                        meter: nextMeter.label,
+                        tracks: song.tracks.map((t) => trimTrackToEnd(t, end)),
+                      }),
+                    );
+                  }}
+                >
+                  {meterChoices.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {song.key && (
+                <div className="meter">
+                  <b>Key</b>
+                  <span>{song.key}</span>
+                </div>
+              )}
               <span className="spacer" />
               {btn(
                 "Add track",
@@ -948,7 +1138,7 @@ function Studio() {
                   });
                   setTrack(song.tracks.length);
                 },
-                busy || song.tracks.length >= 12,
+                busy || song.tracks.length >= MAX_TRACKS,
               )}
             </div>
             <Arrangement
@@ -979,7 +1169,7 @@ function Studio() {
       <footer>
         <span role="status">{message}</span>
         <span>
-          {playing ? "Playing" : "Stopped"} · {song.bpm} BPM
+          {playing ? "Playing" : "Stopped"} · {song.bpm} BPM · {meter.label}
         </span>
         <a href="/source.zip">Source & licenses</a>
       </footer>

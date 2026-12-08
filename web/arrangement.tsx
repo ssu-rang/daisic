@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from "react";
 import type { Song, Track } from "./model.ts";
-import { BAR } from "./model.ts";
+import { automationBounds, meterOf, sampleAutomation } from "./model.ts";
 
 export interface PlaybackClock {
   ctx: AudioContext;
@@ -101,6 +101,24 @@ function Toggle({ label, title, on, disabled, onChange }: ToggleProps) {
   );
 }
 
+function autoPreviewPath(track: Track, end: number): string | null {
+  const lane = track.automation?.find((l) => l.points.length > 0);
+  if (!lane || end <= 0) return null;
+  const [lo, hi] = automationBounds(lane.target);
+  const norm = (v: number) =>
+    lane.target === "cutoff"
+      ? Math.log(Math.max(40, v) / 40) / Math.log(500)
+      : (v - lo) / (hi - lo);
+  const steps = Math.min(64, Math.max(16, lane.points.length * 6));
+  const pts: string[] = [];
+  for (let i = 0; i <= steps; i++) {
+    const t = (end * i) / steps;
+    const y = 88 - Math.max(0, Math.min(1, norm(sampleAutomation(lane, t)))) * 62;
+    pts.push(`${i === 0 ? "M" : "L"}${t.toFixed(1)} ${y.toFixed(1)}`);
+  }
+  return pts.join(" ");
+}
+
 /** Arrangement view: track headers with mixer controls beside clip overviews. */
 export function Arrangement({
   song,
@@ -120,7 +138,8 @@ export function Arrangement({
     el.hidden = f === null;
     if (f !== null) el.style.left = f * 100 + "%";
   });
-  const end = song.bars * BAR,
+  const meter = meterOf(song),
+    end = song.bars * meter.barTicks,
     solo = song.tracks.some((t) => t.solo);
   const setTrack = (i: number, patch: Partial<Track>, merge?: string) =>
     run(() =>
@@ -234,18 +253,29 @@ export function Arrangement({
           </div>
         ))}
       </div>
-      <div className="timeline" style={{ minWidth: song.bars * 4 * 28 }}>
+      <div className="timeline" style={{ minWidth: song.bars * meter.num * 28 }}>
         <div className="ruler">
-          {Array.from({ length: song.bars }, (_, b) => (
-            <button
-              key={b}
-              title={"Play from bar " + (b + 1)}
-              aria-label={"Play from bar " + (b + 1)}
-              onClick={() => run(() => play(b / song.bars))}
-            >
-              {b + 1}
-            </button>
-          ))}
+          {Array.from({ length: song.bars }, (_, b) => {
+            const section = song.sections?.find((s) => s.start === b);
+            return (
+              <button
+                key={b}
+                className={section ? "section" : undefined}
+                title={
+                  "Play from bar " +
+                  (b + 1) +
+                  (section
+                    ? ` · ${section.name}${section.chords ? " · " + section.chords : ""}`
+                    : "")
+                }
+                aria-label={"Play from bar " + (b + 1)}
+                onClick={() => run(() => play(b / song.bars))}
+              >
+                {b + 1}
+                {section && <span> {section.name}</span>}
+              </button>
+            );
+          })}
         </div>
         <div className="lanes">
           {song.tracks.map((t, i) => {
@@ -253,6 +283,7 @@ export function Arrangement({
               high = Math.max(...ps, 0) + 1,
               span = Math.max(12, high - Math.min(...ps, 127) + 2);
             const quiet = t.mute || (solo && !t.solo);
+            const autoD = autoPreviewPath(t, end);
             return (
               <div
                 className={"lane" + (i === selected ? " selected" : "")}
@@ -265,24 +296,36 @@ export function Arrangement({
                   onClick={() => select(i)}
                 >
                   <span className="clip-name">{t.name}</span>
-                  {t.notes.map((n, k) => (
-                    <i
-                      key={k}
-                      style={{
-                        left: (n.start / end) * 100 + "%",
-                        width: (n.length / end) * 100 + "%",
-                        top: 26 + ((high - n.pitch) / span) * 64 + "%",
-                      }}
+                  {/* One path per clip keeps long songs light to draw. */}
+                  <svg
+                    viewBox={`0 0 ${end} 100`}
+                    preserveAspectRatio="none"
+                    aria-hidden="true"
+                  >
+                    <path
+                      d={t.notes
+                        .map(
+                          (n) =>
+                            `M${n.start} ${(26 + ((high - n.pitch) / span) * 64).toFixed(1)}h${Math.max(n.length, end / 400)}v3h${-Math.max(n.length, end / 400)}z`,
+                        )
+                        .join("")}
                     />
-                  ))}
+                    {autoD && (
+                      <path
+                        className="auto-preview"
+                        d={autoD}
+                        vectorEffect="non-scaling-stroke"
+                      />
+                    )}
+                  </svg>
                 </button>
               </div>
             );
           })}
         </div>
         <div className="grid" aria-hidden="true">
-          {Array.from({ length: song.bars * 4 }, (_, k) => (
-            <i key={k} className={k % 4 ? "" : "bar"} />
+          {Array.from({ length: song.bars * meter.num }, (_, k) => (
+            <i key={k} className={k % meter.num ? "" : "bar"} />
           ))}
         </div>
         <div className="playhead" ref={playhead} hidden />
