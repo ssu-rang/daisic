@@ -94,7 +94,9 @@ impl Song {
                 .collect::<Vec<_>>()
                 .join(", ");
             let pan = match t.pan {
-                Some(p) if p != 0.0 => format!(".pan({})", (p + 1.0) / 2.0),
+                Some(p) if p != 0.0 => {
+                    format!(".pan({})", (((p + 1.0) / 2.0) * 1e12).round() / 1e12)
+                }
                 _ => String::new(),
             };
             let filter = t.cutoff.map(|v| format!(".lpf({v})")).unwrap_or_default();
@@ -106,13 +108,21 @@ impl Song {
         let body = if lanes.is_empty() {
             "silence".to_string()
         } else {
-            format!("stack(
+            format!(
+                "stack(
 {}
-)", lanes.join(",
-"))
+)",
+                lanes.join(
+                    ",
+"
+                )
+            )
         };
-        Some(format!("setcps({}/240)
-{body}", self.bpm))
+        Some(format!(
+            "setcps({}/240)
+{body}",
+            self.bpm
+        ))
     }
 }
 type Failure = (StatusCode, &'static str);
@@ -207,8 +217,13 @@ stack(
             )
         );
         song.tracks[0].mute = true;
-        assert_eq!(song.score().as_deref(), Some("setcps(90/240)
-silence"));
+        assert_eq!(
+            song.score().as_deref(),
+            Some(
+                "setcps(90/240)
+silence"
+            )
+        );
         song.tracks[0].notes.push(note(60, 190, 4, 100));
         assert!(song.score().is_none());
         song.tracks[0].notes.pop();
