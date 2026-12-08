@@ -1,0 +1,10 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "daisic",
+  "compatibility_date": "2026-12-08",
+  // Static assets only: no Worker script runs, so /api/native answers 404
+  // and the studio hides Rustel rendering.
+  "assets": {
+    "directory": "./dist"
+  }
+}

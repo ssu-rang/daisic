@@ -16,7 +16,9 @@ ChatGPT plan requests stream through the Responses API with provider storage dis
 
 ## Hosting
 
-From the repository root, run npm ci and npm run build with Node 24. Serve dist over HTTPS on any static host. Cloudflare Pages can build with npm run build and publish dist. For the Rust host run cargo run --locked --release --manifest-path server/Cargo.toml from the root and visit http://localhost:8080. PORT overrides 8080. Railway can deploy the root Dockerfile. The Rust service hosts the build and source archive. Rendering consumes browser CPU and memory. These deployment configurations require a host account to publish.
+For automatic production deploys, open **Workers & Pages → daisic → Settings → Builds** in Cloudflare and connect the GitHub repository `ssu-rang/daisic` if it is not already connected. Set the production branch to `main`, use the repository root, and keep production builds enabled. Workers Builds manages deployment credentials in Cloudflare. A push to `main` starts the build and publishes it after a successful deploy command. See the [Cloudflare GitHub integration guide](https://developers.cloudflare.com/workers/ci-cd/builds/git-integration/github-integration/).
+
+From the repository root, run npm ci and npm run build with Node 24. Serve dist over HTTPS on any static host. Cloudflare Workers serves dist as static assets using wrangler.jsonc: run npm run cf:dev for a local preview on http://localhost:8787 and npm run deploy to build and publish after npx wrangler login. Connected Workers Builds use npm run build as the build command and npx wrangler deploy as the deploy command. public/_headers applies the same security headers as the Rust host. Workers runs no Rust host, so native rendering stays unavailable there. For the Rust host run cargo run --locked --release --manifest-path server/Cargo.toml from the root and visit http://localhost:8080. PORT overrides 8080. Railway can deploy the root Dockerfile. The Rust service hosts the build and source archive. Rendering consumes browser CPU and memory. These deployment configurations require a host account to publish.
 
 ## Rights and distribution
 

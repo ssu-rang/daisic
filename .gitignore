@@ -17,3 +17,9 @@ target/
 # Local engines (see docs/rustel.md)
 engines/*.exe
 engines/licenses/
+
+# Cloudflare Workers
+.wrangler/
+
+# npm cache
+.npm-cache/
