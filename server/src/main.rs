@@ -1,5 +1,6 @@
 mod chatgpt;
 mod render;
+mod synth;
 use axum::{
     Router,
     extract::{Request, State},
@@ -60,7 +61,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/api/native", axum::routing::get(render::capabilities))
         .route("/api/render", axum::routing::post(render::export))
-        .layer(axum::extract::DefaultBodyLimit::max(262144))
+        .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
         .route_layer(middleware::from_fn_with_state(loopback, loopback_host))
         .with_state(render::Engine {
             binary,

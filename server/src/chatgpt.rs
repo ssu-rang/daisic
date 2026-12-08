@@ -33,7 +33,7 @@ pub fn routes(port: u16) -> Result<Router, reqwest::Error> {
     Ok(Router::new()
         .route_service("/auth/callback", ServeFile::new("dist/index.html"))
         .route("/api/chatgpt/{operation}", post(forward))
-        .layer(DefaultBodyLimit::max(262144))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
         .with_state(state))
 }
 
@@ -90,15 +90,20 @@ async fn forward(
         request.timeout(Duration::from_secs(100))
     };
     let upstream = request.send().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
-    let content_type = upstream
+    let media_type = upstream
         .headers()
         .get(header::CONTENT_TYPE)
-        .cloned()
-        .unwrap_or_else(|| header::HeaderValue::from_static("application/octet-stream"));
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .map(|v| v.trim().to_ascii_lowercase())
+        .unwrap_or_default();
     // Serve upstream payloads as data, never as documents on the studio origin.
-    let content_type = match content_type.to_str().unwrap_or("").split(';').next() {
-        Some("application/json") => "application/json",
-        Some("text/event-stream") => "text/event-stream",
+    let content_type = match media_type.as_str() {
+        "application/json" => "application/json",
+        "text/event-stream" => "text/event-stream",
+        // A successful Responses call was requested as a stream, so relay it as one
+        // even when the upstream label is missing or nonstandard.
+        _ if operation == "responses" && upstream.status().is_success() => "text/event-stream",
         _ => "application/octet-stream",
     };
     Ok((
