@@ -138,6 +138,8 @@ h2 {
   letter-spacing: -0.02em;
 }
 h1 {
+  overflow-wrap: anywhere;
+  min-width: 0;
   font-size: 22px;
 }
 h2 {
@@ -532,7 +534,7 @@ pre {
 }
 .lane {
   position: relative;
-  padding: 8px 4px;
+  padding: 8px 0;
   transition: background-color 0.12s;
 }
 .clip {
@@ -547,6 +549,21 @@ pre {
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--r-sm);
+}
+header > button:first-of-type,
+dialog button,
+dialog select {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.heads,
+.keys {
+  z-index: 6;
+}
+.clip {
+  border-inline-width: 0;
 }
 .clip[aria-pressed="true"],
 .clip:hover:not(:disabled) {
@@ -595,7 +612,7 @@ pre {
   margin-left: -1px;
   background: var(--red);
   pointer-events: none;
-  z-index: 4;
+  z-index: 2;
 }
 
 /* Note editor (detail view for the selected track) */
@@ -804,7 +821,7 @@ pre {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 6px;
+  width: min(6px, 33.33%);
   cursor: ew-resize;
 }
 .note.on {
@@ -829,6 +846,12 @@ pre {
   font-size: 10px;
   font-weight: 700;
   color: var(--gray);
+}
+.vel-label {
+  min-width: 0;
+}
+.vel-label select {
+  width: 100%;
 }
 .vel-view {
   flex: 1;

@@ -1,7 +1,7 @@
 import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { zipSync } from "fflate";
-const files = {};
-function collect(path) {
+const files: Record<string, Uint8Array> = {};
+function collect(path: string) {
   for (const entry of readdirSync(path, { withFileTypes: true })) {
     const child = path + "/" + entry.name;
     if (entry.isDirectory()) collect(child);
@@ -13,9 +13,11 @@ for (const dir of [
   "server/src",
   "assets/ui/fonts",
   "assets/knowledge",
+  "public",
   "node_modules/@strudel/core",
   "node_modules/@strudel/pattern",
   "node_modules/fraction.js",
+  "node_modules/jose",
   "node_modules/react",
   "node_modules/react-dom",
   "node_modules/scheduler",
@@ -25,12 +27,14 @@ for (const path of [
   "package.json",
   "package-lock.json",
   "index.html",
+  "tsconfig.json",
   "LICENSE",
   "README.md",
   "PROJECT.md",
   "server/Cargo.toml",
   "server/Cargo.lock",
   "Dockerfile",
+  "wrangler.jsonc",
   "docs/web.md",
 ])
   files[path] = readFileSync(path);

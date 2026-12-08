@@ -1,8 +1,47 @@
 import React, { useEffect, useRef } from "react";
-import { BAR } from "./model.js";
+import type { Song, Track } from "./model.ts";
+import { BAR } from "./model.ts";
+
+export interface PlaybackClock {
+  ctx: AudioContext;
+  t0: number;
+  length: number;
+}
+
+export type Run = (action: () => void | Promise<void>) => Promise<void>;
+
+export interface PlaybackProps {
+  clock: React.RefObject<PlaybackClock | null>;
+  playing: boolean;
+}
+
+export interface EditorProps extends PlaybackProps {
+  song: Song;
+  busy: boolean;
+  edit: (song: Song, merge?: string) => void;
+  run: Run;
+  play: (at?: number) => Promise<void>;
+}
+
+interface ArrangementProps extends EditorProps {
+  selected: number;
+  select: (index: number) => void;
+}
+
+interface ToggleProps {
+  label: string;
+  title: string;
+  on: boolean;
+  disabled: boolean;
+  onChange: (on: boolean) => void;
+}
 
 /** Calls draw with the loop fraction (0..1) every frame while playing, null when stopped. */
-export function useClock(clock, playing, draw) {
+export function useClock(
+  clock: PlaybackProps["clock"],
+  playing: boolean,
+  draw: (fraction: number | null) => void,
+) {
   const fn = useRef(draw);
   fn.current = draw;
   useEffect(() => {
@@ -10,7 +49,7 @@ export function useClock(clock, playing, draw) {
       fn.current(null);
       return;
     }
-    let frame;
+    let frame: number;
     const tick = () => {
       const c = clock.current;
       if (c)
@@ -22,25 +61,32 @@ export function useClock(clock, playing, draw) {
   }, [playing, clock]);
 }
 
-export function Position({ clock, playing, bars }) {
-  const el = useRef();
-  useClock(clock, playing, (f) => {
+export function Position({ clock, playing }: PlaybackProps) {
+  const el = useRef<HTMLSpanElement>(null);
+  useClock(clock, playing, (fraction) => {
     if (!el.current) return;
-    const beats = (f ?? 0) * bars * 4;
-    el.current.textContent =
-      Math.floor(beats / 4) + 1 + "." + (Math.floor(beats % 4) + 1);
+    const tenths = Math.floor(
+      (fraction ?? 0) * (clock.current?.length ?? 0) * 10,
+    );
+    const minutes = Math.floor(tenths / 600);
+    const seconds = String(Math.floor(tenths / 10) % 60).padStart(2, "0");
+    el.current.textContent = `${minutes}:${seconds}.${tenths % 10}`;
   });
-  return <span className="readout" ref={el} title="Bar.beat" />;
+  return (
+    <span className="readout" ref={el} title="Elapsed time">
+      0:00.0
+    </span>
+  );
 }
 
-export const decibels = (g) =>
+export const decibels = (g: number) =>
   g <= 0 ? "−∞ dB" : (20 * Math.log10(g)).toFixed(1) + " dB";
 export const panLabel = (p = 0) =>
   Math.abs(p) < 0.005
     ? "C"
     : (p < 0 ? "L" : "R") + Math.round(Math.abs(p) * 100);
 
-function Toggle({ label, title, on, disabled, onChange }) {
+function Toggle({ label, title, on, disabled, onChange }: ToggleProps) {
   return (
     <button
       className="toggle"
@@ -66,8 +112,8 @@ export function Arrangement({
   play,
   selected,
   select,
-}) {
-  const playhead = useRef();
+}: ArrangementProps) {
+  const playhead = useRef<HTMLDivElement>(null);
   useClock(clock, playing, (f) => {
     const el = playhead.current;
     if (!el) return;
@@ -76,7 +122,7 @@ export function Arrangement({
   });
   const end = song.bars * BAR,
     solo = song.tracks.some((t) => t.solo);
-  const setTrack = (i, patch, merge) =>
+  const setTrack = (i: number, patch: Partial<Track>, merge?: string) =>
     run(() =>
       edit(
         {
@@ -117,19 +163,20 @@ export function Arrangement({
                 title={"Mute " + t.name}
                 on={!!t.mute}
                 disabled={busy}
-                onChange={(v) => setTrack(i, { mute: v })}
+                onChange={(v) => setTrack(i, { mute: v }, "mute")}
               />
               <Toggle
                 label="S"
                 title={"Solo " + t.name}
                 on={!!t.solo}
                 disabled={busy}
-                onChange={(v) => setTrack(i, { solo: v })}
+                onChange={(v) => setTrack(i, { solo: v }, "solo")}
               />
               <button
                 className="icon sm"
                 aria-label={"Remove " + t.name}
                 title="Remove track"
+                onPointerDown={(e) => e.stopPropagation()}
                 disabled={busy || song.tracks.length < 2}
                 onClick={(e) => {
                   e.stopPropagation();

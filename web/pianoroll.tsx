@@ -15,16 +15,18 @@ import {
   parsePosition,
   formatLength,
   parseLength,
-} from "./model.js";
-import { audition } from "./audio.js";
-import { useClock } from "./arrangement.jsx";
+} from "./model.ts";
+import type { Instrument, Note, Track } from "./model.ts";
+import type { EditorProps } from "./arrangement.tsx";
+import { audition } from "./audio.ts";
+import { useClock } from "./arrangement.tsx";
 
 const TOP = 108, // highest pitch row
   ROW = 14,
   KEYS = 56,
   VEL = 72;
 const black = new Set([1, 3, 6, 8, 10]);
-export const snaps = [
+export const snaps: [string, number][] = [
   ["1/4", 24],
   ["1/8", 12],
   ["1/16", 6],
@@ -33,12 +35,22 @@ export const snaps = [
   ["1/16T", 4],
   ["Off", 1],
 ];
-const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+const clamp = (v: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, v));
 const Off = 1;
-const inRange = (v, lo, hi) => (v >= lo && v <= hi ? v : NaN);
+const inRange = (v: number, lo: number, hi: number) =>
+  v >= lo && v <= hi ? v : NaN;
 
 // Static background: pitch rows, beat and snap lines. Memoized so drags stay cheap.
-const Grid = memo(function Grid({ end, zoom, snap }) {
+const Grid = memo(function Grid({
+  end,
+  zoom,
+  snap,
+}: {
+  end: number;
+  zoom: number;
+  snap: number;
+}) {
   const rows = [],
     cols = [];
   for (let p = TOP; p >= 0; p--)
@@ -50,7 +62,10 @@ const Grid = memo(function Grid({ end, zoom, snap }) {
           style={{ top: (TOP - p) * ROW }}
         />,
       );
-  const every = snap * zoom >= 6 ? snap : TICKS;
+  const every =
+    [snap === Off ? 3 : snap, 6, 8, 12, TICKS].find(
+      (step) => step >= snap && step * zoom >= 6,
+    ) ?? TICKS;
   for (let t = every; t < end; t += every)
     cols.push(
       <b
@@ -67,7 +82,7 @@ const Grid = memo(function Grid({ end, zoom, snap }) {
   );
 });
 
-const Keys = memo(function Keys({ instrument }) {
+const Keys = memo(function Keys({ track }: { track: Track }) {
   const keys = [];
   for (let p = TOP; p >= 0; p--)
     keys.push(
@@ -77,7 +92,7 @@ const Keys = memo(function Keys({ instrument }) {
         title={pitchName(p)}
         onPointerDown={(e) => {
           e.preventDefault();
-          audition(instrument, p);
+          audition(track, p);
         }}
       >
         {p % 12 === 0 && <span>{pitchName(p)}</span>}
@@ -90,10 +105,49 @@ const Keys = memo(function Keys({ instrument }) {
   );
 });
 
+type Drag =
+  | {
+      mode: "move" | "resize";
+      x0: number;
+      y0: number;
+      ids: number[];
+      hit: number;
+      at: number;
+      shift: boolean;
+      dt: number;
+      dp: number;
+      dl: number;
+      moved: boolean;
+    }
+  | ({ mode: "create"; x0: number; dragged?: boolean } & Note)
+  | {
+      mode: "marquee";
+      x0: number;
+      y0: number;
+      x1: number;
+      y1: number;
+      base: Set<number>;
+    }
+  | { mode: "velocity"; ids: number[]; v: number };
+
+type PointerEvent = React.PointerEvent<HTMLDivElement>;
+type NoteEdit = (note: Note) => Note;
+type NoteStyle = React.CSSProperties & { "--v": number };
+
+interface FieldProps {
+  label: string;
+  value: string;
+  parse: (text: string) => number;
+  apply: (value: number, reset: () => void) => void;
+  invalid: () => void;
+  disabled: boolean;
+  width?: number;
+}
+
 /** Apply an in-progress gesture to the notes without committing it. */
-function preview(notes, drag, end) {
+function preview(notes: Note[], drag: Drag | null, end: number) {
   if (!drag) return notes;
-  const ids = new Set(drag.ids);
+  const ids = new Set("ids" in drag ? drag.ids : undefined);
   if (drag.mode === "move")
     return notes.map((n, i) =>
       ids.has(i)
@@ -121,7 +175,15 @@ function preview(notes, drag, end) {
   return notes;
 }
 
-function Field({ label, value, parse, apply, invalid, disabled, width = 76 }) {
+function Field({
+  label,
+  value,
+  parse,
+  apply,
+  invalid,
+  disabled,
+  width = 76,
+}: FieldProps) {
   return (
     <label className="field">
       <span>{label}</span>
@@ -144,7 +206,8 @@ function Field({ label, value, parse, apply, invalid, disabled, width = 76 }) {
           if (Number.isNaN(v)) {
             e.target.value = value;
             invalid();
-          } else apply(v, () => (e.target.value = value));
+          } else if (v === parse(value)) e.target.value = value;
+          else apply(v, () => (e.target.value = value));
         }}
       />
     </label>
@@ -164,38 +227,40 @@ export function PianoRoll({
   edit,
   run,
   play,
-}) {
+}: EditorProps & { index: number }) {
   const track = song.tracks[index],
     end = song.bars * BAR;
-  const [sel, setSel] = useState(() => new Set());
-  const [drag, setDrag] = useState(null);
+  const [sel, setSel] = useState(() => new Set<number>());
+  const [drag, setDrag] = useState<Drag | null>(null);
   const [snap, setSnap] = useState(6);
-  const [zoom, setZoom] = useState(null); // px per tick, null until fitted
+  const [zoom, setZoom] = useState<number | null>(null); // px per tick, null until fitted
   const [lastLength, setLastLength] = useState(TICKS);
-  const lastPress = useRef(null);
-  const roll = useRef(),
-    area = useRef(),
-    vel = useRef(),
-    velInner = useRef(),
-    playhead = useRef();
+  const lastPress = useRef<{ i: number; at: number } | null>(null);
+  const roll = useRef<HTMLDivElement>(null),
+    area = useRef<HTMLDivElement>(null),
+    vel = useRef<HTMLDivElement>(null),
+    velInner = useRef<HTMLDivElement>(null),
+    playhead = useRef<HTMLDivElement>(null);
 
   // Fit the song to the visible width until the user zooms by hand.
   const manual = useRef(false);
   const fit = () => {
     manual.current = false;
-    const w = roll.current.clientWidth - KEYS - 2;
+    const w = roll.current!.clientWidth - KEYS - 2;
     setZoom(clamp(w / end, 0.25, 16));
   };
-  const zoomTo = (v) => {
+  const zoomTo = (v: number) => {
     manual.current = true;
     setZoom(clamp(v, 0.25, 16));
   };
-  useLayoutEffect(fit, [end]);
+  useLayoutEffect(() => {
+    if (!manual.current) fit();
+  }, [end]);
   // Ctrl+wheel zooms the grid; needs a non-passive listener to keep the page still.
   const zoomRef = useRef(1);
   useEffect(() => {
-    const el = roll.current;
-    const wheel = (e) => {
+    const el = roll.current!;
+    const wheel = (e: WheelEvent) => {
       if (!(e.ctrlKey || e.metaKey)) return;
       e.preventDefault();
       zoomTo(zoomRef.current * (e.deltaY < 0 ? 1.25 : 0.8));
@@ -205,19 +270,23 @@ export function PianoRoll({
   }, []);
   useEffect(() => {
     const observer = new ResizeObserver(() => manual.current || fit());
-    observer.observe(roll.current);
+    observer.observe(roll.current!);
     return () => observer.disconnect();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [end]);
-  useEffect(() => {
+  const ownNotes = useRef<Note[] | null>(null);
+  useLayoutEffect(() => {
+    if (ownNotes.current === track.notes) return;
+    ownNotes.current = track.notes;
+    lastPress.current = null;
     setSel(new Set());
     setDrag(null);
     const ps = track.notes.map((n) => n.pitch);
     const mid = ps.length ? (Math.min(...ps) + Math.max(...ps)) / 2 : 60;
-    const el = roll.current;
+    const el = roll.current!;
     el.scrollTop = (TOP - mid) * ROW - el.clientHeight / 2 + 24;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [index]);
+  }, [index, track.notes]);
   useClock(clock, playing, (f) => {
     const el = playhead.current;
     if (!el) return;
@@ -227,14 +296,31 @@ export function PianoRoll({
 
   const notes = preview(track.notes, drag, end);
   const z = zoom ?? 1;
+  const chords = new Map<number, number[]>();
+  track.notes.forEach((note, i) => {
+    const group = chords.get(note.start);
+    if (group) group.push(i);
+    else chords.set(note.start, [i]);
+  });
+  const stems = track.notes.map((note) => note.start * z);
+  for (const [start, group] of chords) {
+    if (group.length < 2) continue;
+    const gap = Math.min(9, (end * z - 7) / (group.length - 1));
+    const left = Math.max(
+      0,
+      Math.min(start * z, end * z - 7 - (group.length - 1) * gap),
+    );
+    group.forEach((i, j) => (stems[i] = left + j * gap));
+  }
   zoomRef.current = z;
-  const free = (e) => e.altKey || snap === Off;
-  const quant = (t, e) =>
+  const free = (e: Pick<PointerEvent, "altKey">) => e.altKey || snap === Off;
+  const quant = (t: number, e: PointerEvent) =>
     free(e) ? Math.round(t) : Math.round(t / snap) * snap;
-  const floorQ = (t, e) =>
+  const floorQ = (t: number, e: PointerEvent) =>
     free(e) ? Math.floor(t) : Math.floor(t / snap) * snap;
 
-  function commit(next, merge) {
+  function commit(next: Note[], merge?: string) {
+    ownNotes.current = next;
     run(() =>
       edit(
         {
@@ -248,7 +334,7 @@ export function PianoRoll({
     );
   }
   const selected = [...sel].filter((i) => i < track.notes.length);
-  const update = (fn, merge) =>
+  const update = (fn: NoteEdit, merge?: string) =>
     commit(
       track.notes.map((n, i) => (sel.has(i) ? fn(n) : n)),
       merge,
@@ -258,8 +344,12 @@ export function PianoRoll({
     commit(track.notes.filter((_, i) => !sel.has(i)));
     setSel(new Set());
   }
-  function add(at) {
-    const ref = selected.length ? track.notes[selected.at(-1)] : null;
+  function add(at?: number) {
+    const ref = selected.length ? track.notes[selected.at(-1)!] : null;
+    if (track.notes.length >= 256)
+      throw Error("Each track supports up to 256 notes.");
+    if (at === undefined && ref && ref.start + ref.length >= end)
+      throw Error("No room after the selected note.");
     const start = clamp(at ?? (ref ? ref.start + ref.length : 0), 0, end - 1);
     const n = {
       pitch: ref?.pitch ?? 60,
@@ -269,7 +359,7 @@ export function PianoRoll({
     };
     commit([...track.notes, n]);
     setSel(new Set([track.notes.length]));
-    audition(track.instrument, n.pitch, n.velocity);
+    audition(track, n.pitch, n.velocity);
   }
   function quantize() {
     const ids = selected.length ? new Set(selected) : null;
@@ -292,20 +382,22 @@ export function PianoRoll({
       from = Math.min(...group.map((n) => n.start)),
       to = Math.max(...group.map((n) => n.start + n.length));
     if (to + (to - from) > end) throw Error("No room after the selection");
+    if (track.notes.length + group.length > 256)
+      throw Error("Each track supports up to 256 notes.");
     const copies = group.map((n) => ({ ...n, start: n.start + to - from }));
     commit([...track.notes, ...copies]);
     setSel(new Set(copies.map((_, k) => track.notes.length + k)));
   }
 
-  function point(e, el = area.current) {
+  function point(e: PointerEvent, el = area.current!) {
     const r = el.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
-  function down(e) {
+  function down(e: PointerEvent) {
     if (busy || e.button > 0 || !zoom) return;
-    roll.current.focus({ preventScroll: true });
+    roll.current!.focus({ preventScroll: true });
     const { x, y } = point(e);
-    const hit = e.target.closest(".note");
+    const hit = (e.target as Element).closest<HTMLElement>(".note");
     if (hit) {
       const i = Number(hit.dataset.i),
         n = track.notes[i];
@@ -315,7 +407,12 @@ export function PianoRoll({
       const last = lastPress.current,
         now = performance.now();
       lastPress.current = null;
-      if (last?.i === i && now - last.at < 400 && !e.shiftKey) {
+      if (
+        x <= (n.start + n.length) * z - Math.min(6, (n.length * z) / 3) &&
+        last?.i === i &&
+        now - last.at < 400 &&
+        !e.shiftKey
+      ) {
         lastPress.current = null;
         commit(track.notes.filter((_, k) => k !== i));
         setSel(new Set());
@@ -327,10 +424,12 @@ export function PianoRoll({
         ids.has(i) ? ids.delete(i) : ids.add(i);
       } else if (!sel.has(i)) ids = new Set([i]);
       setSel(ids);
+      if (!ids.has(i)) return;
       e.currentTarget.setPointerCapture(e.pointerId);
       const right = (n.start + n.length) * z;
-      const mode = x > right - 6 && n.length * z > 12 ? "resize" : "move";
-      if (mode === "move") audition(track.instrument, n.pitch, n.velocity);
+      const mode =
+        x > right - Math.min(6, (n.length * z) / 3) ? "resize" : "move";
+      if (mode === "move") audition(track, n.pitch, n.velocity);
       setDrag({
         mode,
         x0: x,
@@ -356,12 +455,22 @@ export function PianoRoll({
       });
     } else {
       e.currentTarget.setPointerCapture(e.pointerId);
+      if (selected.length) {
+        setSel(new Set());
+        return;
+      }
+      if (track.notes.length >= 256) {
+        run(() => {
+          throw Error("Each track supports up to 256 notes.");
+        });
+        return;
+      }
       const start = clamp(floorQ(x / z, e), 0, end - 1),
         pitch = clamp(TOP - Math.floor(y / ROW), 0, TOP);
       const velocity = selected.length
-        ? track.notes[selected.at(-1)].velocity
+        ? track.notes[selected.at(-1)!].velocity
         : 100;
-      audition(track.instrument, pitch, velocity);
+      audition(track, pitch, velocity);
       setDrag({
         mode: "create",
         x0: x,
@@ -372,11 +481,11 @@ export function PianoRoll({
       });
     }
   }
-  function move(e) {
+  function move(e: PointerEvent) {
     if (!drag) return;
     const { x, y } = point(e);
-    const ns = drag.ids?.map((i) => track.notes[i]) ?? [];
     if (drag.mode === "move") {
+      const ns = drag.ids.map((i) => track.notes[i]);
       const dt = clamp(
         quant((x - drag.x0) / z, e),
         -Math.min(...ns.map((n) => n.start)),
@@ -387,18 +496,18 @@ export function PianoRoll({
         -Math.min(...ns.map((n) => n.pitch)),
         TOP - Math.max(...ns.map((n) => n.pitch)),
       );
-      if (dp !== drag.dp)
-        audition(track.instrument, ns[0].pitch + dp, ns[0].velocity);
+      if (dp !== drag.dp) audition(track, ns[0].pitch + dp, ns[0].velocity);
       setDrag({ ...drag, dt, dp, moved: drag.moved || dt !== 0 || dp !== 0 });
     } else if (drag.mode === "resize") {
-      setDrag({ ...drag, dl: quant((x - drag.x0) / z, e), moved: true });
+      const dl = quant((x - drag.x0) / z, e);
+      setDrag({ ...drag, dl, moved: dl !== 0 });
     } else if (drag.mode === "create") {
       const length = clamp(
         Math.max(free(e) ? 1 : snap, quant(x / z - drag.start, e)),
         1,
         end - drag.start,
       );
-      if (Math.abs(x - drag.x0) > 3)
+      if (drag.dragged || Math.abs(x - drag.x0) > 3)
         setDrag({ ...drag, length, dragged: true });
     } else if (drag.mode === "marquee") setDrag({ ...drag, x1: x, y1: y });
   }
@@ -415,7 +524,13 @@ export function PianoRoll({
     } else if ((d.mode === "move" || d.mode === "resize") && d.moved) {
       commit(preview(track.notes, d, end));
       if (d.mode === "resize" && d.ids.length === 1)
-        setLastLength(clamp(track.notes[d.ids[0]].length + d.dl, 1, end));
+        setLastLength(
+          clamp(
+            track.notes[d.ids[0]].length + d.dl,
+            1,
+            end - track.notes[d.ids[0]].start,
+          ),
+        );
     } else if (d.mode === "move") {
       // A plain click inside a selection narrows it to the clicked note.
       if (!d.shift) setSel(new Set([d.hit]));
@@ -437,17 +552,24 @@ export function PianoRoll({
       setSel(ids);
     }
   }
-  function velocityDown(e) {
-    if (busy || !zoom) return;
-    const { x, y } = point(e, velInner.current);
-    const near = (i) => Math.abs(track.notes[i].start * z - x);
-    const pool = selected.filter((i) => near(i) < 8);
-    const hit =
-      pool[0] ??
-      track.notes
-        .map((_, i) => i)
-        .filter((i) => near(i) < 8)
-        .sort((a, b) => near(a) - near(b))[0];
+  function velocityDown(e: PointerEvent) {
+    if (busy || e.button !== 0 || !zoom) return;
+    const { x, y } = point(e, velInner.current!);
+    const near = (i: number) => Math.abs(stems[i] - x);
+    const target = 127 * (1 - y / VEL);
+    const closest = (a: number, b: number) =>
+      near(a) - near(b) ||
+      Math.abs(track.notes[a].velocity - target) -
+        Math.abs(track.notes[b].velocity - target);
+    const pool = selected.filter((i) => near(i) < 8).sort(closest);
+    const stem = (e.target as Element).closest<HTMLElement>("[data-stem]");
+    const hit = stem
+      ? Number(stem.dataset.stem)
+      : (pool[0] ??
+        track.notes
+          .map((_, i) => i)
+          .filter((i) => near(i) < 8)
+          .sort(closest)[0]);
     if (hit === undefined) return;
     const ids = sel.has(hit) ? selected : [hit];
     if (!sel.has(hit)) setSel(new Set([hit]));
@@ -458,9 +580,9 @@ export function PianoRoll({
       v: clamp(Math.round(127 * (1 - y / VEL)), 1, 127),
     });
   }
-  function velocityMove(e) {
+  function velocityMove(e: PointerEvent) {
     if (drag?.mode !== "velocity") return;
-    const { y } = point(e, velInner.current);
+    const { y } = point(e, velInner.current!);
     setDrag({ ...drag, v: clamp(Math.round(127 * (1 - y / VEL)), 1, 127) });
   }
   function velocityUp() {
@@ -469,7 +591,8 @@ export function PianoRoll({
     setDrag(null);
   }
 
-  function keys(e) {
+  function keys(e: React.KeyboardEvent<HTMLDivElement>) {
+    if (busy) return;
     const mod = e.ctrlKey || e.metaKey;
     const step = e.altKey || snap === Off ? 1 : snap;
     let act;
@@ -487,7 +610,7 @@ export function PianoRoll({
       act = () => {
         update((n) => ({ ...n, pitch: n.pitch + d }), "nudge");
         const first = track.notes[selected[0]];
-        audition(track.instrument, first.pitch + d, first.velocity);
+        audition(track, first.pitch + d, first.velocity);
       };
     } else if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       const d = (e.key === "ArrowRight" ? 1 : -1) * step;
@@ -495,7 +618,18 @@ export function PianoRoll({
       if (e.shiftKey)
         act = () =>
           update(
-            (n) => ({ ...n, length: clamp(n.length + d, 1, end - n.start) }),
+            (n) => ({
+              ...n,
+              length: clamp(
+                (d > 0
+                  ? Math.floor(n.length / step)
+                  : Math.ceil(n.length / step)) *
+                  step +
+                  d,
+                1,
+                end - n.start,
+              ),
+            }),
             "nudge",
           );
       else {
@@ -511,13 +645,19 @@ export function PianoRoll({
   }
 
   // Inspector values: one note shows its own; several show the first and move as a group.
+  const selectedChord =
+    selected.length === 1
+      ? chords.get(track.notes[selected[0]].start)
+      : undefined;
   const first = selected.length ? track.notes[selected[0]] : null;
-  const same = (k) => selected.every((i) => track.notes[i][k] === first[k]);
+  const same = (k: keyof Note) =>
+    selected.every((i) => track.notes[i][k] === first?.[k]);
   const group = selected.map((i) => track.notes[i]);
-  const setGroup = (fn, fail) =>
+  const setGroup = (fn: NoteEdit, fail: () => void) =>
     run(() => {
       try {
         const next = track.notes.map((n, i) => (sel.has(i) ? fn(n) : n));
+        ownNotes.current = next;
         edit({
           ...song,
           tracks: song.tracks.map((t, j) =>
@@ -530,7 +670,7 @@ export function PianoRoll({
       }
     });
 
-  const say = (text) => () =>
+  const say = (text: string) => () =>
     run(() => {
       throw Error(text);
     });
@@ -544,6 +684,7 @@ export function PianoRoll({
         }
       : null;
   const width = end * z;
+  const cutoff = track.cutoff ?? 20000;
   const selectedNow =
     drag?.mode === "create" ? new Set([track.notes.length]) : sel;
 
@@ -562,7 +703,9 @@ export function PianoRoll({
                 edit({
                   ...song,
                   tracks: song.tracks.map((t, j) =>
-                    j === index ? { ...t, instrument: e.target.value } : t,
+                    j === index
+                      ? { ...t, instrument: e.target.value as Instrument }
+                      : t,
                   ),
                 }),
               )
@@ -581,9 +724,7 @@ export function PianoRoll({
             max="1000"
             disabled={busy}
             aria-label={track.name + " cutoff"}
-            value={Math.round(
-              (1000 * Math.log((track.cutoff ?? 20000) / 40)) / Math.log(500),
-            )}
+            value={Math.round((1000 * Math.log(cutoff / 40)) / Math.log(500))}
             onChange={(e) =>
               run(() =>
                 edit(
@@ -593,10 +734,15 @@ export function PianoRoll({
                       j === index
                         ? {
                             ...t,
-                            cutoff: Math.min(
-                              20000,
-                              Math.round(40 * 500 ** (+e.target.value / 1000)),
-                            ),
+                            cutoff:
+                              +e.target.value === 1000
+                                ? undefined
+                                : Math.min(
+                                    20000,
+                                    Math.round(
+                                      40 * 500 ** (+e.target.value / 1000),
+                                    ),
+                                  ),
                           }
                         : t,
                     ),
@@ -607,11 +753,11 @@ export function PianoRoll({
             }
           />
           <output>
-            {(track.cutoff ?? 20000) >= 20000
+            {cutoff >= 20000
               ? "Open"
-              : track.cutoff >= 1000
-                ? (track.cutoff / 1000).toFixed(1) + " kHz"
-                : track.cutoff + " Hz"}
+              : cutoff >= 1000
+                ? (cutoff / 1000).toFixed(1) + " kHz"
+                : cutoff + " Hz"}
           </output>
         </label>
         <span className="spacer" />
@@ -668,8 +814,7 @@ export function PianoRoll({
               disabled={busy}
               width={64}
               apply={(p, fail) => {
-                const d = p - first.pitch;
-                setGroup((n) => ({ ...n, pitch: n.pitch + d }), fail);
+                setGroup((n) => ({ ...n, pitch: p }), fail);
               }}
             />
             <Field
@@ -690,7 +835,7 @@ export function PianoRoll({
               value={same("length") ? formatLength(first.length) : "—"}
               parse={(t) => inRange(parseLength(t), 1, end)}
               invalid={say(
-                "Enter a length as beats.ticks, such as 1.0 for a beat or 0.12 for an eighth.",
+                "Enter a length such as 6 ticks for a sixteenth or 24 ticks for one beat.",
               )}
               disabled={busy}
               width={64}
@@ -726,7 +871,7 @@ export function PianoRoll({
         </button>
         <button
           className="sm"
-          disabled={busy || !track.notes.length}
+          disabled={busy || snap === Off || !track.notes.length}
           onClick={() => run(quantize)}
           title={
             selected.length
@@ -772,7 +917,7 @@ export function PianoRoll({
               </button>
             ))}
           </div>
-          <Keys instrument={track.instrument} />
+          <Keys track={track} />
           <div
             className="notes-area"
             ref={area}
@@ -782,7 +927,7 @@ export function PianoRoll({
             onPointerUp={up}
             onPointerCancel={() => setDrag(null)}
             onContextMenu={(e) => {
-              const hit = e.target.closest(".note");
+              const hit = (e.target as Element).closest<HTMLElement>(".note");
               e.preventDefault();
               if (!hit || busy) return;
               const i = Number(hit.dataset.i);
@@ -793,18 +938,19 @@ export function PianoRoll({
             {zoom && <Grid end={end} zoom={z} snap={snap} />}
             {notes.map((n, i) => {
               const w = n.length * z;
+              const style: NoteStyle = {
+                left: n.start * z,
+                top: (TOP - n.pitch) * ROW + 1,
+                width: Math.max(3, w - 1),
+                "--v": 0.35 + (0.65 * n.velocity) / 127,
+              };
               return (
                 <div
                   key={i}
                   data-i={i}
                   className={"note" + (selectedNow.has(i) ? " on" : "")}
-                  title={`${pitchName(n.pitch)} · ${formatPosition(n.start)} · ${formatLength(n.length)} beats · velocity ${n.velocity}`}
-                  style={{
-                    left: n.start * z,
-                    top: (TOP - n.pitch) * ROW + 1,
-                    width: Math.max(3, w - 1),
-                    "--v": 0.35 + (0.65 * n.velocity) / 127,
-                  }}
+                  title={`${pitchName(n.pitch)} · ${formatPosition(n.start)} · ${formatLength(n.length)} · velocity ${n.velocity}`}
+                  style={style}
                 >
                   {w > 30 && pitchName(n.pitch)}
                 </div>
@@ -816,7 +962,22 @@ export function PianoRoll({
         </div>
       </div>
       <div className="velocity">
-        <div className="vel-label">Velocity</div>
+        <div className="vel-label">
+          Velocity
+          {selectedChord && selectedChord.length > 1 && (
+            <select
+              aria-label="Chord note"
+              value={selected[0]}
+              onChange={(e) => setSel(new Set([Number(e.target.value)]))}
+            >
+              {selectedChord.map((i) => (
+                <option key={i} value={i}>
+                  {pitchName(track.notes[i].pitch)} · {i + 1}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
         <div className="vel-view" ref={vel}>
           <div
             className="vel-inner"
@@ -830,12 +991,13 @@ export function PianoRoll({
             {notes.map((n, i) => (
               <i
                 key={i}
+                data-stem={i}
                 className={selectedNow.has(i) ? "on" : ""}
                 style={{
-                  left: n.start * z,
+                  left: stems[i] ?? n.start * z,
                   height: (n.velocity / 127) * (VEL - 6),
                 }}
-                title={"Velocity " + n.velocity}
+                title={pitchName(n.pitch) + " · velocity " + n.velocity}
               />
             ))}
           </div>

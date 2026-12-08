@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import type { Song } from "./model.ts";
 import {
   validate,
   starter,
@@ -12,8 +13,8 @@ import {
   parsePosition,
   formatLength,
   parseLength,
-} from "./model.js";
-import { wav } from "./audio.js";
+} from "./model.ts";
+import { wav } from "./audio.ts";
 test("portable project roundtrip and bounded tools", () => {
   const s = starter();
   assert.deepEqual(validate(JSON.parse(JSON.stringify(s))), s);
@@ -26,9 +27,12 @@ test("portable project roundtrip and bounded tools", () => {
   assert.throws(() => validate(bad), /past the end/);
   bad.tracks[0].notes[0] = { pitch: 60, start: 0, length: 4, velocity: 0 };
   assert.throws(() => validate(bad));
-  bad.tracks[0].notes = [];
-  bad.tracks[0].mute = "yes";
-  assert.throws(() => validate(bad));
+  assert.throws(() =>
+    validate({
+      ...bad,
+      tracks: [{ ...bad.tracks[0], notes: [], mute: "yes" }],
+    }),
+  );
 });
 test("version 1 lanes become timed notes", () => {
   const song = migrate({
@@ -45,11 +49,27 @@ test("version 1 lanes become timed notes", () => {
     migrate({ name: "x", bpm: 100, bars: 1, tracks: [{ notes: [] }] }),
   );
 });
+test("dense legacy lanes preserve all 128 notes inside one bar", () => {
+  const pitches = Array.from({ length: 128 }, (_, i) => 50 + (i % 12));
+  const song = migrate({
+    name: "Dense",
+    bars: 1,
+    bpm: 120,
+    tracks: [{ name: "Lead", instrument: "sine", gain: 1, notes: pitches }],
+  });
+  assert.deepEqual(
+    song.tracks[0].notes.map((n) => n.pitch),
+    pitches,
+  );
+  assert.ok(
+    song.tracks[0].notes.every((n) => n.length > 0 && n.start + n.length <= 96),
+  );
+});
 test("WAV interleaves signed little endian stereo samples", async () => {
   const bytes = new DataView(
     await wav({
       numberOfChannels: 2,
-      getChannelData: (c) => (c ? [1, 0] : [-1, 0]),
+      getChannelData: (c) => Float32Array.of(c ? 1 : -1, 0),
       sampleRate: 44100,
     }).arrayBuffer(),
   );
@@ -59,7 +79,7 @@ test("WAV interleaves signed little endian stereo samples", async () => {
   assert.equal(bytes.getInt16(46, true), 32767);
 });
 test("score matches the Rust host and honours mute and solo", () => {
-  const song = {
+  const song: Song = {
     name: "Fixture",
     bpm: 90,
     bars: 2,
@@ -107,7 +127,11 @@ test("positions, lengths and pitch names roundtrip", () => {
   assert.equal(formatPosition(0), "1.1.0");
   assert.equal(formatPosition(96 + 24 + 6), "2.2.6");
   assert.equal(parsePosition("2.2.6"), 126);
-  assert.equal(formatLength(30), "1.6");
+  assert.equal(formatLength(30), "30 ticks");
+  assert.equal(parseLength(formatLength(30)), 30);
+  for (const invalid of ["2..", "1.5.0", "2.1.-1", "1.1.24"])
+    assert.ok(Number.isNaN(parsePosition(invalid)));
+  assert.equal(parsePitch("Bb4"), 70);
   assert.equal(parseLength("1.6"), 30);
   assert.equal(parseLength("2"), 48);
   assert.equal(pitchName(61), "C♯4");
