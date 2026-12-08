@@ -1,0 +1,44 @@
+[
+  {
+    "path": "theory/intervals.md",
+    "tags": [
+      "theory",
+      "intervals"
+    ]
+  },
+  {
+    "path": "genres/ambient.md",
+    "tags": [
+      "genres",
+      "ambient"
+    ]
+  },
+  {
+    "path": "rhythm/subdivision.md",
+    "tags": [
+      "rhythm",
+      "subdivision"
+    ]
+  },
+  {
+    "path": "arrangement/contrast.md",
+    "tags": [
+      "arrangement",
+      "contrast"
+    ]
+  },
+  {
+    "path": "sound-design/envelope.md",
+    "tags": [
+      "sound-design",
+      "envelope"
+    ]
+  },
+  {
+    "path": "mixing/orbits.md",
+    "tags": [
+      "mixing",
+      "orbits"
+    ]
+  }
+]

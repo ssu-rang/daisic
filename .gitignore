@@ -1,0 +1,19 @@
+# Miscellaneous
+*.log
+*.swp
+.DS_Store
+.history
+
+# Editors
+.idea/
+*.iml
+
+# Build output
+node_modules/
+dist/
+target/
+/build/
+
+# Local engines (see docs/rustel.md)
+engines/*.exe
+engines/licenses/
